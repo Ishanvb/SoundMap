@@ -1,114 +1,219 @@
 import { create } from "zustand"
-import { searchSongs, getCandidates, getFork } from "../api/soundmap"
+import { searchSongs, getWeb } from "../api/soundmap"
+
+async function fetchSurrounding(song, seenIds, seedId = null) {
+	const excludeIds = [...seenIds]
+	const { web, seedRawAxes, seedStdFeatures } = await getWeb(song.song_id, excludeIds, seedId)
+	const nodes = web.map((c) => ({
+		id: `node-${c.song_id}`,
+		data: c,
+		type: "songNode",
+	}))
+	return { nodes, seedRawAxes, seedStdFeatures }
+}
 
 const useMapStore = create((set, get) => ({
-  // Search state
-  query: "",
-  searchResults: [],
-  searchLoading: false,
+	// Search state
+	query: "",
+	searchResults: [],
+	searchLoading: false,
 
-  // Map state
-  seedSong: null,
-  nodes: [],
-  edges: [],
-  trail: [],
+	// Map state
+	seedSong: null,
+	currentSong: null,
+	nodes: [],
+	edges: [],
 
-  // Loading state for fork operations
-  forkLoading: false,
+	// All songs that have been shown — never repeat
+	seenSongIds: new Set(),
 
-  // Search actions
-  setQuery: (query) => set({ query }),
+	// Currently hovered song (for playback)
+	hoveredSong: null,
 
-  search: async (query) => {
-    if (!query.trim()) return
-    set({ searchLoading: true })
-    try {
-      const results = await searchSongs(query)
-      set({ searchResults: results, searchLoading: false })
-    } catch (err) {
-      console.error("Search failed:", err)
-      set({ searchLoading: false })
-    }
-  },
+	// Navigation history
+	history: [],
+	historyIndex: -1,
 
-  // Seed song selection
-  setSeedSong: (song) => set({
-    seedSong: song,
-    searchResults: [],
-    query: "",
-    nodes: [],
-    edges: [],
-    trail: [],
-  }),
+	// Recent searches (persisted across resets)
+	recentSearches: JSON.parse(localStorage.getItem("recentSearches") || "[]"),
 
-  // Fork action: get candidates for a song, then fork into two branches
-  forkFromSong: async (song) => {
-    set({ forkLoading: true })
-    try {
-      const candidates = await getCandidates(song.song_id)
-      if (candidates.length < 2) {
-        console.error("Not enough candidates to fork")
-        set({ forkLoading: false })
-        return null
-      }
-      const fork = await getFork(candidates)
-      const { nodes, edges, trail } = get()
+	// Playback state (shared for AxisGraph + MindMap glows)
+	playbackTime: 0,
+	playbackDuration: 0,
+	audioLevel: 0,
+	setPlaybackTime: (t) => set({ playbackTime: t }),
+	setPlaybackDuration: (d) => set({ playbackDuration: d }),
+	setAudioLevel: (l) => set({ audioLevel: l }),
 
-      const parentId = `node-${song.song_id}`
-      const branchAId = `node-${fork.branch_a.song_id}`
-      const branchBId = `node-${fork.branch_b.song_id}`
+	// Loading state
+	webLoading: false,
 
-      // Find full song data from candidates
-      const branchASong = candidates.find(c => c.song_id === fork.branch_a.song_id) || fork.branch_a
-      const branchBSong = candidates.find(c => c.song_id === fork.branch_b.song_id) || fork.branch_b
+	// Search actions
+	setQuery: (query) => set({ query }),
 
-      const newNodes = [
-        ...nodes,
-        { id: branchAId, data: branchASong, type: "songNode" },
-        { id: branchBId, data: branchBSong, type: "songNode" },
-      ]
+	search: async (query) => {
+		if (!query.trim()) return
+		set({ searchLoading: true })
+		try {
+			const results = await searchSongs(query)
+			set({ searchResults: results, searchLoading: false })
+		} catch (err) {
+			console.error("Search failed:", err)
+			set({ searchLoading: false })
+		}
+	},
 
-      const newEdges = [
-        ...edges,
-        { id: `edge-${parentId}-${branchAId}`, source: parentId, target: branchAId, label: fork.axis },
-        { id: `edge-${parentId}-${branchBId}`, source: parentId, target: branchBId, label: fork.axis },
-      ]
+	// Hover playback
+	setHoveredSong: (song) => set({ hoveredSong: song }),
+	clearHoveredSong: () => set({ hoveredSong: null }),
 
-      set({
-        nodes: newNodes,
-        edges: newEdges,
-        trail: [...trail, song.song_id],
-        forkLoading: false,
-      })
+	// Seed song selection — first song, starts history
+	setSeedSong: async (song) => {
+		const { recentSearches } = get()
+		const filtered = recentSearches.filter(
+			(s) => s.song_id !== song.song_id,
+		)
+		const updated = [song, ...filtered].slice(0, 5)
+		localStorage.setItem("recentSearches", JSON.stringify(updated))
 
-      return fork
-    } catch (err) {
-      console.error("Fork failed:", err)
-      set({ forkLoading: false })
-      return null
-    }
-  },
+		const seenSongIds = new Set([song.song_id])
 
-  // Add the seed song as the first node
-  initSeedNode: (song) => {
-    set({
-      nodes: [{ id: `node-${song.song_id}`, data: song, type: "songNode" }],
-      edges: [],
-      trail: [song.song_id],
-    })
-  },
+		// Seed song is the reference point — 1.0 on all axes
+		const seedWithScores = {
+			...song,
+			axis_scores: { tempo: 1, energy: 1, mood: 1, texture: 1 },
+			overall_similarity: 1,
+			dominant_axis: "tempo",
+		}
 
-  // Reset everything
-  reset: () => set({
-    seedSong: null,
-    query: "",
-    searchResults: [],
-    searchLoading: false,
-    nodes: [],
-    edges: [],
-    trail: [],
-    forkLoading: false,
-  }),
+		set({
+			seedSong: seedWithScores,
+			currentSong: seedWithScores,
+			searchResults: [],
+			query: "",
+			nodes: [],
+			edges: [],
+			history: [seedWithScores],
+			historyIndex: 0,
+			seenSongIds,
+			hoveredSong: null,
+			webLoading: true,
+			recentSearches: updated,
+		})
+
+		try {
+			const { nodes: surroundingNodes, seedRawAxes, seedStdFeatures } = await fetchSurrounding(song, seenSongIds)
+			for (const n of surroundingNodes) seenSongIds.add(n.data.song_id)
+			// Update seed song with raw axis values
+			const updatedSeed = { ...seedWithScores, raw_axes: seedRawAxes, std_features: seedStdFeatures }
+			set({
+				nodes: surroundingNodes,
+				seenSongIds,
+				seedSong: updatedSeed,
+				currentSong: updatedSeed,
+				history: [updatedSeed],
+				webLoading: false,
+			})
+		} catch (err) {
+			console.error("Failed to load candidates:", err)
+			set({ webLoading: false })
+		}
+	},
+
+	// Navigate to a surrounding song — becomes new center
+	navigateToSong: async (song) => {
+		const { history, historyIndex, seenSongIds, seedSong } = get()
+		const newHistory = [...history.slice(0, historyIndex + 1), song]
+		seenSongIds.add(song.song_id)
+
+		set({
+			currentSong: song,
+			nodes: [],
+			history: newHistory,
+			historyIndex: newHistory.length - 1,
+			seenSongIds,
+			hoveredSong: null,
+			webLoading: true,
+		})
+
+		try {
+			const { nodes: surroundingNodes } = await fetchSurrounding(song, seenSongIds, seedSong?.song_id)
+			for (const n of surroundingNodes) seenSongIds.add(n.data.song_id)
+			set({ nodes: surroundingNodes, seenSongIds, webLoading: false })
+		} catch (err) {
+			console.error("Failed to load candidates:", err)
+			set({ webLoading: false })
+		}
+	},
+
+	// Go back in history
+	goBack: async () => {
+		const { history, historyIndex, seenSongIds, seedSong } = get()
+		if (historyIndex <= 0) return
+
+		const newIndex = historyIndex - 1
+		const song = history[newIndex]
+
+		set({
+			currentSong: song,
+			nodes: [],
+			historyIndex: newIndex,
+			hoveredSong: null,
+			webLoading: true,
+		})
+
+		try {
+			const { nodes: surroundingNodes } = await fetchSurrounding(song, seenSongIds, seedSong?.song_id)
+			for (const n of surroundingNodes) seenSongIds.add(n.data.song_id)
+			set({ nodes: surroundingNodes, seenSongIds, webLoading: false })
+		} catch (err) {
+			console.error("Failed to load candidates:", err)
+			set({ webLoading: false })
+		}
+	},
+
+	// Go forward in history
+	goForward: async () => {
+		const { history, historyIndex, seenSongIds, seedSong } = get()
+		if (historyIndex >= history.length - 1) return
+
+		const newIndex = historyIndex + 1
+		const song = history[newIndex]
+
+		set({
+			currentSong: song,
+			nodes: [],
+			historyIndex: newIndex,
+			hoveredSong: null,
+			webLoading: true,
+		})
+
+		try {
+			const { nodes: surroundingNodes } = await fetchSurrounding(song, seenSongIds, seedSong?.song_id)
+			for (const n of surroundingNodes) seenSongIds.add(n.data.song_id)
+			set({ nodes: surroundingNodes, seenSongIds, webLoading: false })
+		} catch (err) {
+			console.error("Failed to load candidates:", err)
+			set({ webLoading: false })
+		}
+	},
+
+	// Reset everything
+	reset: () =>
+		set({
+			seedSong: null,
+			currentSong: null,
+			query: "",
+			searchResults: [],
+			searchLoading: false,
+			nodes: [],
+			edges: [],
+			history: [],
+			historyIndex: -1,
+			seenSongIds: new Set(),
+			hoveredSong: null,
+			webLoading: false,
+		}),
 }))
 
 export default useMapStore

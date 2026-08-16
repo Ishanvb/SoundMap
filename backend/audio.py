@@ -12,7 +12,9 @@ def extract_features(audio_url: str) -> dict:
     """
 
     # Download the audio file to a temporary location
-    response = requests.get(audio_url)
+    response = requests.get(audio_url, headers={"User-Agent": "Mozilla/5.0"})
+    if response.status_code != 200:
+        raise Exception(f"Failed to download audio: {response.status_code}")
     with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
         tmp.write(response.content)
         tmp_path = tmp.name

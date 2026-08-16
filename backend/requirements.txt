@@ -8,6 +8,7 @@ cffi==2.0.0
 charset-normalizer==3.4.5
 click==8.3.1
 decorator==5.2.1
+faiss-cpu==1.13.2
 fastapi==0.135.1
 h11==0.16.0
 idna==3.11
